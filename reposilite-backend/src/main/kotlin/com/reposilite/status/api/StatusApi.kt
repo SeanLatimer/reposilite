@@ -53,7 +53,6 @@ data class RecordedFailure(
     val path: String,
     val type: String,
     val message: String,
-    val messages: List<String>,
     val trace: String,
     val occurrences: Int
 )
@@ -65,7 +64,8 @@ data class FailuresResponse(
 data class StatusSnapshot(
     val at: Long = LocalDateTime.now().toUTCMillis(),
     val memory: Int,
-    val threads: Int
+    val threads: Int,
+    val resourcePools: ResourcePools? = null
 )
 
 data class HealthResponse(

@@ -23,17 +23,23 @@ import com.reposilite.RecommendedRemoteSpecificationJunitExtension
 import com.reposilite.ReposiliteObjectMapper.DEFAULT_OBJECT_MAPPER
 import com.reposilite.configuration.local.LocalConfiguration
 import com.reposilite.configuration.shared.SharedConfigurationFacade
+import com.reposilite.maven.api.PreResolveEvent
 import com.reposilite.maven.application.MavenSettings
 import com.reposilite.maven.application.RepositorySettings
 import com.reposilite.maven.specification.MavenIntegrationSpecification
 import com.reposilite.shared.ErrorResponse
 import com.reposilite.shared.extensions.maxAge
 import com.reposilite.storage.api.DocumentInfo
+import com.reposilite.storage.api.toLocation
 import com.reposilite.storage.s3.S3StorageProviderSettings
+import com.reposilite.token.RoutePermission.READ
+import com.reposilite.token.RoutePermission.WRITE
+import io.javalin.http.HttpStatus.FORBIDDEN
 import io.javalin.http.HttpStatus.NOT_FOUND
 import io.javalin.http.HttpStatus.UNAUTHORIZED
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
 import kong.unirest.core.HeaderNames.CACHE_CONTROL
 import kong.unirest.core.HeaderNames.CONTENT_LENGTH
 import kong.unirest.core.Unirest.delete
@@ -86,6 +92,28 @@ internal class RemoteMavenIntegrationTest : MavenIntegrationTest() {
 }
 
 internal abstract class MavenIntegrationTest : MavenIntegrationSpecification() {
+
+    @Test
+    fun `should serve a complete artifact when it is replaced during GET`() {
+        // given: an artifact that is replaced after the details lookup, just before the body lookup
+        val (repository, gav, file, original) = useDocument("releases", "test", "artifact.jar", "old", true)
+        val location = "$gav/$file".toLocation()
+        val replacement = "new-content"
+        val lookups = AtomicInteger()
+        reposilite.extensions.registerEvent { event: PreResolveEvent ->
+            if (event.repository.name == repository && event.gav == location && lookups.incrementAndGet() == 2) {
+                event.repository.storageProvider.putFile(location, replacement.byteInputStream()).get()
+            }
+        }
+
+        // when: the client downloads the artifact
+        val response = get("$base/$repository/$location").asString()
+
+        // then: the Content-Length header matches the body that was actually sent
+        assertThat(response.status).isEqualTo(200)
+        assertThat(response.body).isIn(original, replacement)
+        assertThat(response.headers.getFirst(CONTENT_LENGTH).toLong()).isEqualTo(response.body.toByteArray().size.toLong())
+    }
 
     @Test
     fun `should preserve stored files across repository reloads`() {
@@ -152,6 +180,25 @@ internal abstract class MavenIntegrationTest : MavenIntegrationSpecification() {
     }
 
     @Test
+    fun `should prevent shared caching of private artifact downloads`() {
+        // given: an immutable private artifact and a token with read access
+        val (repository, gav, file, content) = useDocument("private-immutable", "gav", "artifact.jar", store = true)
+        val (name, secret) = useAuth("reader", "secret", routes = mapOf("/$repository" to READ))
+        val url = "$base/$repository/$gav/$file"
+
+        // when: the reader requests the artifact and its headers
+        val download = get(url).basicAuth(name, secret).asString()
+        val headers = head(url).basicAuth(name, secret).asEmpty()
+
+        // then: both successful responses forbid storage
+        assertThat(download.isSuccess).isTrue
+        assertThat(download.body).isEqualTo(content)
+        assertThat(headers.isSuccess).isTrue
+        assertThat(download.headers.getFirst(CACHE_CONTROL)).isEqualTo("no-cache, no-store, max-age=0")
+        assertThat(headers.headers.getFirst(CACHE_CONTROL)).isEqualTo("no-cache, no-store, max-age=0")
+    }
+
+    @Test
     fun `should respond with requested file`() {
         // given: the details about an existing in repository file
         val (repository, gav, file, content) = useDocument("releases", "gav", "artifact.jar", "content", true)
@@ -213,6 +260,23 @@ internal abstract class MavenIntegrationTest : MavenIntegrationSpecification() {
     }
 
     @Test
+    fun `should authorize artifact writes using the logical filename`() {
+        // given: a token scoped to one file with URL-sensitive characters
+        val (name, secret) = useAuth("writer", "secret", routes = mapOf("/releases/build #1.jar" to WRITE))
+        val url = "$base/releases/build%20%231.jar"
+
+        // when: the writer deploys and deletes that artifact
+        val deployment = put(url).basicAuth(name, secret).body("content").asEmpty()
+        val download = get(url).asString()
+        val deletion = delete(url).basicAuth(name, secret).asEmpty()
+
+        // then: the permission and both operations identify the same artifact
+        assertThat(deployment.isSuccess).isTrue
+        assertThat(download.body).isEqualTo("content")
+        assertThat(deletion.isSuccess).isTrue
+    }
+
+    @Test
     fun `should reject unauthorized delete request`() {
         // given: the details about an existing in repository file
         val (repository, gav, file) = useDocument("releases", "gav", "artifact.jar", "content", true)
@@ -226,6 +290,22 @@ internal abstract class MavenIntegrationTest : MavenIntegrationSpecification() {
         // then: service rejects request and file still exists
         assertThat(response.isSuccess).isFalse
         assertThat(get(address).asEmpty().isSuccess).isTrue
+    }
+
+    @Test
+    fun `should check write permission before looking up the repository`() {
+        // given: a token with write permission for one unconfigured repository
+        val (name, secret) = useAuth("writer", "secret", routes = mapOf("/planned/" to WRITE))
+
+        // when: the token requests the same operation in each repository
+        val existing = delete("$base/releases/file.jar").basicAuth(name, secret).asEmpty()
+        val unknown = delete("$base/unknown/file.jar").basicAuth(name, secret).asEmpty()
+        val permitted = delete("$base/planned/file.jar").basicAuth(name, secret).asEmpty()
+
+        // then: only the permitted request reaches repository lookup
+        assertThat(existing.status).isEqualTo(FORBIDDEN.code)
+        assertThat(unknown.status).isEqualTo(FORBIDDEN.code)
+        assertThat(permitted.status).isEqualTo(NOT_FOUND.code)
     }
 
     @Test

@@ -45,27 +45,30 @@ dependencies {
     implementation("org.jetbrains.kotlin:kotlin-reflect:$kotlin")
     implementation("org.jetbrains.kotlin:kotlin-stdlib-jdk8:$kotlin")
 
-    val javalin = "7.2.4"
+    val javalin = "7.3.0"
     api("io.javalin:javalin:$javalin") {
         exclude(group = "org.eclipse.jetty", module = "jetty-server")
         exclude(group = "org.eclipse.jetty", module = "jetty-http")
     }
     api("io.javalin.community.ssl:javalin-ssl:$javalin")
 
-    val javalinOpenApi = "7.2.4"
+    val javalinOpenApi = "7.3.0"
     api("io.javalin.community.openapi:javalin-openapi-plugin:$javalinOpenApi")
     kapt("io.javalin.community.openapi:openapi-annotation-processor:$javalinOpenApi")
 
     constraints {
-        kapt("ch.qos.logback:logback-classic:1.6.6") {
+        kapt("ch.qos.logback:logback-classic:1.6.8") {
             because("The OpenAPI processor pulls Logback versions affected by deserialization advisories")
         }
-        kapt("org.mozilla:rhino:1.9.1") {
+        kapt("org.mozilla:rhino:1.9.2") {
             because("The OpenAPI processor pulls Rhino 1.7.7.2, affected by GHSA-3w8q-xq97-5j7x")
+        }
+        kapt("com.google.guava:guava:33.8.0-jre") {
+            because("The OpenAPI processor pulls Guava versions affected by CVE-2026-102554")
         }
     }
 
-    val javalinRouting = "7.2.4"
+    val javalinRouting = "7.3.0"
     api("io.javalin.community.routing:routing-dsl:$javalinRouting")
 
     val bcrypt = "0.10.2"
@@ -84,7 +87,7 @@ dependencies {
     kapt("info.picocli:picocli-codegen:$picocli")
     api("info.picocli:picocli:$picocli")
 
-    val awssdk = "2.57.4"
+    val awssdk = "2.59.15"
     implementation(platform("software.amazon.awssdk:bom:$awssdk"))
     // Reposilite only uses synchronous S3/STS operations, so prefer the lightweight JDK transport.
     implementation("software.amazon.awssdk:s3:$awssdk") {
@@ -104,7 +107,7 @@ dependencies {
 
     implementation("com.github.ben-manes.caffeine:caffeine:3.3.1")
 
-    val exposed = "1.6.0"
+    val exposed = "1.6.1"
     api("org.jetbrains.exposed:exposed-core:$exposed")
     api("org.jetbrains.exposed:exposed-dao:$exposed")
     api("org.jetbrains.exposed:exposed-jdbc:$exposed")
@@ -112,22 +115,22 @@ dependencies {
 
     // Drivers
     implementation("com.zaxxer:HikariCP:7.1.0")
-    implementation("org.xerial:sqlite-jdbc:3.53.4.0")
+    implementation("org.xerial:sqlite-jdbc:3.54.1.0")
     implementation("org.mariadb.jdbc:mariadb-java-client:3.5.11")
-    implementation("org.postgresql:postgresql:42.7.14")
+    implementation("org.postgresql:postgresql:42.7.15")
     implementation("com.h2database:h2:2.5.252")
     implementation("com.mysql:mysql-connector-j:26.10.0") {
         exclude(group = "com.google.protobuf", module = "protobuf-java")
     }
     implementation("com.google.protobuf:protobuf-java:4.36.2")
 
-    val jackson = "2.22.4"
+    val jackson = "2.23.0"
     kapt(platform("com.fasterxml.jackson:jackson-bom:$jackson"))
     implementation("com.fasterxml.jackson.module:jackson-module-kotlin:$jackson")
     implementation("com.fasterxml.jackson.datatype:jackson-datatype-jsr310:$jackson")
     implementation("com.fasterxml.jackson.dataformat:jackson-dataformat-xml:$jackson")
 
-    // Pinned at 4.x: jsonschema-generator 5.x requires Jackson 3.x (full tools.jackson.* package rename); we're on Jackson 2.22.x.
+    // Pinned at 4.x: jsonschema-generator 5.x requires Jackson 3.x (full tools.jackson.* package rename); we're on Jackson 2.x.
     val jsonSchema = "4.38.0"
     implementation("com.github.victools:jsonschema-generator:$jsonSchema")
 
@@ -153,7 +156,7 @@ dependencies {
     }
     testImplementation("org.apache.commons:commons-compress:1.28.0")
 
-    val ldap = "7.0.5"
+    val ldap = "7.0.6"
     testImplementation("com.unboundid:unboundid-ldapsdk:$ldap")
 }
 
@@ -245,7 +248,7 @@ kapt {
 }
 
 jacoco {
-    toolVersion = "0.8.15"
+    toolVersion = "0.8.16"
 }
 
 tasks.test {

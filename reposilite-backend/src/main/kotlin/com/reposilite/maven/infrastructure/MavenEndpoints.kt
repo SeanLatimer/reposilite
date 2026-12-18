@@ -18,18 +18,21 @@ package com.reposilite.maven.infrastructure
 
 import com.reposilite.frontend.FrontendFacade
 import com.reposilite.maven.MavenFacade
+import com.reposilite.maven.Repository
 import com.reposilite.maven.api.DeleteRequest
 import com.reposilite.maven.api.DeployRequest
 import com.reposilite.maven.api.LookupRequest
 import com.reposilite.repository.infrastructure.createDirectoryIndexPage
+import com.reposilite.shared.ContextDsl
 import com.reposilite.shared.ErrorResponse
-import com.reposilite.shared.extensions.headAttachment
-import com.reposilite.shared.extensions.resultAttachment
+import com.reposilite.shared.extensions.attachmentHeaders
 import com.reposilite.shared.extensions.uri
+import com.reposilite.shared.stream.contentLength
 import com.reposilite.storage.api.DirectoryInfo
 import com.reposilite.storage.api.DocumentInfo
 import com.reposilite.storage.api.Location
 import com.reposilite.token.AccessTokenIdentifier
+import com.reposilite.token.api.AccessTokenDto
 import com.reposilite.web.api.ReposiliteRoute
 import io.javalin.community.routing.Route.DELETE
 import io.javalin.community.routing.Route.GET
@@ -37,9 +40,10 @@ import io.javalin.community.routing.Route.HEAD
 import io.javalin.community.routing.Route.POST
 import io.javalin.community.routing.Route.PUT
 import io.javalin.http.Context
-import io.javalin.http.HandlerType
-import io.javalin.openapi.ContentType.FORM_DATA_MULTIPART
+import io.javalin.http.HandlerType.GET as GET_METHOD
+import io.javalin.http.HandlerType.HEAD as HEAD_METHOD
 import io.javalin.http.Header
+import io.javalin.openapi.ContentType.FORM_DATA_MULTIPART
 import io.javalin.openapi.ContentType.HTML
 import io.javalin.openapi.HttpMethod
 import io.javalin.openapi.OpenApi
@@ -48,7 +52,6 @@ import io.javalin.openapi.OpenApiParam
 import io.javalin.openapi.OpenApiResponse
 import panda.std.Result
 import panda.std.asSuccess
-import java.net.URI
 
 const val X_GENERATE_CHECKSUMS = "X-Generate-Checksums"
 
@@ -107,32 +110,37 @@ internal class MavenEndpoints(
 
         return allDetails.flatMap { details ->
             when (details) {
-                is DocumentInfo ->
-                    when (ctx.method()) {
-                        HandlerType.GET ->
-                            mavenFacade.findDownloadUrl(request, ctx.userAgent())
-                                .fold(
-                                    { url ->
-                                        ctx.header(Header.CACHE_CONTROL, "no-store")
-                                        ctx.redirect(url.toString())
-                                        Unit.asSuccess()
-                                    },
-                                    { streamFile(ctx, request, details) }
-                                )
-                        HandlerType.HEAD -> {
-                            ctx.headAttachment(
-                                name = details.name,
-                                contentType = details.contentType,
-                                contentLength = details.contentLength,
-                                lastTimeModified = details.lastModifiedTime,
-                                compressionStrategy = compressionStrategy,
-                                cache = mavenFacade.acceptsCachingOf(request),
-                            )
+                is DocumentInfo -> {
+                    val downloadUrl = when (ctx.method()) {
+                        GET_METHOD -> mavenFacade.findDownloadUrl(request, ctx.userAgent()).fold({ it }, { null })
+                        else -> null
+                    }
+
+                    when {
+                        downloadUrl != null -> {
+                            ctx.header(Header.CACHE_CONTROL, "no-store")
+                            ctx.redirect(downloadUrl.toString())
                             Unit.asSuccess()
                         }
                         else ->
-                            streamFile(ctx, request, details)
+                            when (ctx.method()) {
+                                HEAD_METHOD -> details.contentLength.asSuccess()
+                                else -> mavenFacade.findData(request).map { data ->
+                                    ctx.result(data)
+                                    data.contentLength
+                                }
+                            }.map { contentLength ->
+                                ctx.attachmentHeaders(
+                                    name = details.name,
+                                    contentType = details.contentType,
+                                    contentLength = contentLength,
+                                    lastTimeModified = details.lastModifiedTime,
+                                    compressionStrategy = compressionStrategy,
+                                    cache = mavenFacade.acceptsCachingOf(request),
+                                )
+                            }
                     }
+                }
                 is DirectoryInfo -> {
                     ctx.html(
                         createDirectoryIndexPage(
@@ -149,7 +157,8 @@ internal class MavenEndpoints(
         }
         .onError {
             ctx.status(it.status).html(
-                frontendFacade.createNotFoundPage(
+                frontendFacade.createErrorPage(
+                    status = it.status,
                     originUri = ctx.uri(),
                     details = it.message,
                     forwardedPrefix = ctx.header(frontendFacade.forwardedPrefixHeader.get()),
@@ -158,19 +167,6 @@ internal class MavenEndpoints(
             mavenFacade.logger.debug("FIND | Could not find file due to $it")
         }
     }
-
-    private fun streamFile(ctx: Context, request: LookupRequest, details: DocumentInfo): Result<Unit, ErrorResponse> =
-        mavenFacade.findData(request).map { data ->
-            ctx.resultAttachment(
-                name = details.name,
-                contentType = details.contentType,
-                contentLength = details.contentLength,
-                lastTimeModified = details.lastModifiedTime,
-                compressionStrategy = compressionStrategy,
-                cache = mavenFacade.acceptsCachingOf(request),
-                data = data,
-            )
-        }
 
     @OpenApi(
         tags = [ "Maven" ],
@@ -192,15 +188,10 @@ internal class MavenEndpoints(
         ]
     )
     private val deployFile = ReposiliteRoute<Unit>("/{repository}/<gav>", POST, PUT) {
-        authorized {
-            requireGav { gav ->
-                requireRepository { repository ->
-                    response = DeployRequest(repository, gav, getSessionIdentifier(), ctx.bodyInputStream(), ctx.header(X_GENERATE_CHECKSUMS) == "true")
-                        .let { request -> mavenFacade.deployFile(request) }
-                        .onError { error -> logger.debug("Cannot deploy artifact due to: ${error.message}") }
-                }
-            }
-
+        authorizedArtifact { repository, gav ->
+            DeployRequest(repository, gav, getSessionIdentifier(), ctx.bodyInputStream(), ctx.header(X_GENERATE_CHECKSUMS) == "true")
+                .let { request -> mavenFacade.deployFile(request) }
+                .onError { error -> logger.debug("Cannot deploy artifact due to: ${error.message}") }
         }
     }
 
@@ -215,10 +206,16 @@ internal class MavenEndpoints(
         ]
     )
     private val deleteFile = ReposiliteRoute<Unit>("/{repository}/<gav>", DELETE) {
-        authorized {
+        authorizedArtifact { repository, gav ->
+            mavenFacade.deleteFile(DeleteRequest(identifier, repository, gav, getSessionIdentifier()))
+        }
+    }
+
+    private fun ContextDsl<Unit>.authorizedArtifact(action: AccessTokenDto.(Repository, Location) -> Result<Unit, ErrorResponse>) {
+        authenticated {
             requireGav { gav ->
-                requireRepository { repository ->
-                    response = mavenFacade.deleteFile(DeleteRequest(this.identifier, repository, gav, getSessionIdentifier()))
+                authorized(requireParameter("repository"), gav) {
+                    requireRepository { repository -> response = action(repository, gav) }
                 }
             }
         }

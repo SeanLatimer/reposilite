@@ -28,6 +28,7 @@ import com.reposilite.storage.api.Location
 import java.io.File
 import java.io.InputStream
 import java.nio.file.attribute.FileTime
+import java.time.Duration
 import panda.std.Result
 
 internal const val MAVEN_REPOSITORY_TYPE = "maven"
@@ -45,6 +46,7 @@ class Repository internal constructor(
     parallelMetadataLookup: Boolean,
     resolutionCacheMaxEntries: Int,
     resolutionCacheLevel: ResolutionCacheLevel,
+    resolutionCacheMissTtlInSeconds: Long,
 ) : RepositoryInfo {
 
     override val name: String = identity.name
@@ -55,7 +57,11 @@ class Repository internal constructor(
 
     internal val resolutionCache: ResolutionCache? =
         when {
-            resolutionCacheMaxEntries > 0 -> ResolutionCache(maxEntries = resolutionCacheMaxEntries, level = resolutionCacheLevel)
+            resolutionCacheMaxEntries > 0 -> ResolutionCache(
+                maxEntries = resolutionCacheMaxEntries,
+                level = resolutionCacheLevel,
+                missTtl = Duration.ofSeconds(resolutionCacheMissTtlInSeconds),
+            )
             else -> null
         }
 
@@ -67,7 +73,8 @@ class Repository internal constructor(
         redeployment || location.getSimpleName().contains(METADATA_FILE) || !storageProvider.exists(location)
 
     fun acceptsCachingOf(gav: Location): Boolean =
-        !redeployment && !gav.getSimpleName().contains(METADATA_FILE)
+        visibility != RepositoryVisibility.PRIVATE &&
+            !redeployment && !gav.getSimpleName().contains(METADATA_FILE)
 
     fun writeFileChecksums(location: Location, bytes: ByteArray): Result<Unit, ErrorResponse> =
         writeFileChecksums(location, bytes.inputStream())

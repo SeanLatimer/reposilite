@@ -19,6 +19,7 @@ package com.reposilite.shared.http
 import com.reposilite.journalist.backend.InMemoryLogger
 import com.reposilite.shared.http.AuthenticationMethod.BASIC
 import com.reposilite.shared.http.AuthenticationMethod.CUSTOM_HEADER
+import com.reposilite.status.FailureFacade
 import com.reposilite.storage.api.DocumentInfo
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
@@ -91,7 +92,7 @@ class HttpRemoteClientTest {
     @Test
     fun `should resolve remote file details`() {
         val lastModified = Instant.parse("2026-08-30T12:00:00Z")
-        server.createContext("/artifact.jar") { exchange ->
+        server.createContext("/release #1+100%.jar") { exchange ->
             assertThat(exchange.requestMethod).isEqualTo("HEAD")
             exchange.responseHeaders.set("Content-Length", REMOTE_CONTENT.size.toString())
             exchange.responseHeaders.set("Content-Type", "application/java-archive")
@@ -100,9 +101,9 @@ class HttpRemoteClientTest {
             exchange.close()
         }
 
-        val details = client.head(url("/artifact.jar"), null, 3, 15).get() as DocumentInfo
+        val details = client.head(url("/release%20%231%2B100%25.jar"), null, 3, 15).get() as DocumentInfo
 
-        assertThat(details.name).isEqualTo("artifact.jar")
+        assertThat(details.name).isEqualTo("release #1+100%.jar")
         assertThat(details.contentLength).isEqualTo(REMOTE_CONTENT.size.toLong())
         assertThat(details.contentType.toString()).isEqualTo("application/java-archive")
         assertThat(details.lastModifiedTime).isEqualTo(lastModified)
@@ -139,6 +140,26 @@ class HttpRemoteClientTest {
 
         assertThat(result.error.status).isEqualTo(400)
         assertThat(result.error.message).isEqualTo("Invalid remote URI: not a valid URI")
+    }
+
+    @Test
+    fun `should record the original transport exception`() {
+        // given: a client backed by the failure facade and an unavailable endpoint
+        val failureFacade = FailureFacade(InMemoryLogger())
+        val failureAwareClient = HttpRemoteClientProvider(
+            journalist = InMemoryLogger(),
+            failureFacade = failureFacade,
+        ).defaultClient
+        val unavailableUrl = url("/unavailable")
+        server.stop(0)
+
+        // when: the remote request cannot connect
+        val result = failureAwareClient.get(unavailableUrl, null, 3, 15)
+
+        // then: the response is an error and the original exception is retained
+        assertThat(result.error.status).isEqualTo(400)
+        assertThat(failureFacade.getRecordedFailures().single().type).isEqualTo("ConnectException")
+        assertThat(failureFacade.getFailures().single()).contains("ConnectException")
     }
 
     private fun url(path: String): String =

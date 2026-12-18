@@ -207,11 +207,11 @@ Example output:
     "title": "Reposilite Repository",
     "description": "Public Maven repository hosted through the Reposilite",
     "organizationWebsite": "https://reposilite.com",
-    "organizationLogo": "https://avatars.githubusercontent.com/u/88636591",
+    "organizationLogo": "logo.png",
     "icpLicense": ""
   },
   "web": {
-    "forwardedIp": "X-Forwarded-For"
+    "forwardedIp": ""
   },
   "maven": {
     "repositories": [
@@ -257,3 +257,6 @@ Example output:
 ```
 
 </Spoiler>
+
+For direct access, leave `web.forwardedIp` empty. When upgrading a direct installation, clear any saved value such as the previous default, `X-Forwarded-For`.
+Only set a header name when the backend is reachable exclusively through a reverse proxy that overwrites the header with a single client IP.

@@ -20,6 +20,8 @@ import com.fasterxml.jackson.core.JsonGenerator
 import com.fasterxml.jackson.databind.SerializerProvider
 import com.fasterxml.jackson.databind.ser.std.StdSerializer
 import com.reposilite.shared.ErrorResponse
+import com.reposilite.shared.stream.contentLength
+import com.reposilite.storage.api.encodePathSegment
 import io.javalin.http.ContentType
 import io.javalin.http.Context
 import io.javalin.http.HandlerType.HEAD
@@ -31,7 +33,6 @@ import io.javalin.http.HttpStatus
 import java.io.Closeable
 import java.io.InputStream
 import java.io.OutputStream
-import java.net.URLEncoder
 import java.nio.charset.Charset
 import kotlin.time.Duration.Companion.hours
 import org.eclipse.jetty.ee10.servlet.HttpOutput
@@ -93,35 +94,27 @@ internal val maxAge = System.getProperty("reposilite.maven.maxAge", 1.hours.inWh
 internal fun Context.resultAttachment(
     name: String,
     contentType: ContentType,
-    contentLength: Long,
     lastTimeModified: Instant?,
     compressionStrategy: String,
     cache: Boolean,
     data: InputStream
 ) {
-    attachmentHeaders(name, contentType, contentLength, lastTimeModified, compressionStrategy, cache)
+    attachmentHeaders(
+        name = name,
+        contentType = contentType,
+        contentLength = data.contentLength,
+        lastTimeModified = lastTimeModified,
+        compressionStrategy = compressionStrategy,
+        cache = cache,
+    )
 
     when {
         acceptsBody() -> result(data)
         else -> data.silentClose()
     }
-
-    contentType(contentType)
 }
 
-internal fun Context.headAttachment(
-    name: String,
-    contentType: ContentType,
-    contentLength: Long,
-    lastTimeModified: Instant?,
-    compressionStrategy: String,
-    cache: Boolean,
-) {
-    attachmentHeaders(name, contentType, contentLength, lastTimeModified, compressionStrategy, cache)
-    contentType(contentType)
-}
-
-private fun Context.attachmentHeaders(
+internal fun Context.attachmentHeaders(
     name: String,
     contentType: ContentType,
     contentLength: Long,
@@ -132,7 +125,7 @@ private fun Context.attachmentHeaders(
     header(CONTENT_SECURITY_POLICY, "sandbox")
 
     if (!contentType.isHumanReadable) {
-        contentDisposition("""attachment; filename="$name"; filename*=utf-8''${URLEncoder.encode(name, "utf-8")}""")
+        contentDisposition("""attachment; filename="$name"; filename*=utf-8''${encodePathSegment(name)}""")
     }
 
     if (compressionStrategy == "none" && contentLength > 0) {
@@ -147,6 +140,8 @@ private fun Context.attachmentHeaders(
         cache -> header(CACHE_CONTROL, "public, max-age=$maxAge")
         else -> header(CACHE_CONTROL, "no-cache, no-store, max-age=0")
     }
+
+    contentType(contentType)
 }
 
 fun Context.acceptsBody(): Boolean =

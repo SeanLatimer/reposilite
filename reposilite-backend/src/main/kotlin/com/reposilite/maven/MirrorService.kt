@@ -22,11 +22,14 @@ import com.reposilite.maven.StoragePolicy.PRIORITIZE_UPSTREAM_METADATA
 import com.reposilite.maven.api.METADATA_FILE
 import com.reposilite.maven.application.MirroredRepositorySettings
 import com.reposilite.shared.ErrorResponse
+import com.reposilite.shared.http.UpstreamResponseException
 import com.reposilite.shared.internalServer
+import com.reposilite.shared.toErrorResponse
 import com.reposilite.status.FailureFacade
 import com.reposilite.storage.api.FileDetails
 import com.reposilite.storage.api.Location
 import com.reposilite.token.AccessTokenIdentifier
+import io.javalin.http.HttpStatus.BAD_GATEWAY
 import panda.std.Blank
 import panda.std.Result
 import panda.std.Result.error
@@ -90,7 +93,7 @@ internal class MirrorService(
             hosts = hosts,
             parallel = repository.parallelMetadataLookupEnabled && gav.getSimpleName() == METADATA_FILE,
         ) { (host, config, client) ->
-            client.head("${host.removeSuffix("/")}/$gav", config.authorization, config.connectTimeout, config.readTimeout)
+            client.head(uriFor(host, gav), config.authorization, config.connectTimeout, config.readTimeout)
         }
 
     fun findRemoteFile(
@@ -117,14 +120,13 @@ internal class MirrorService(
                     try {
                         fetchAndStoreFromRemoteHosts(repository, gav, accessToken, hosts)
                     } catch (throwable: Throwable) {
-                        failureFacade.throwException("Mirror fetch ${repository.name}/$gav", throwable)
-                        MirrorResolution.Failed(internalServer("Mirror fetch failed: ${throwable.message}"))
+                        failureFacade.throwException("Mirror fetch ${repository.name}", throwable)
+                        MirrorResolution.Failed(internalServer("Mirror fetch failed"), MirrorFailureSource.LOCAL)
                     }
                 }, ioService)
             } catch (rejected: RejectedExecutionException) {
-                // ioService refused the task (typically: shutdown is in progress). Surface as a normal
-                // ErrorResponse rather than letting the runtime exception escape into Javalin.
-                CompletableFuture.completedFuture(MirrorResolution.Failed(internalServer("Mirror fetch rejected: ${rejected.message}")))
+                failureFacade.throwException("Mirror fetch ${repository.name}", rejected)
+                CompletableFuture.completedFuture(MirrorResolution.Failed(internalServer("Mirror fetch rejected"), MirrorFailureSource.LOCAL))
             }
         }
 
@@ -136,7 +138,10 @@ internal class MirrorService(
 
     private fun MirrorResolution<Unit>.openLocal(repository: Repository, gav: Location): MirrorResolution<InputStream> =
         when (this) {
-            is MirrorResolution.Resolved -> repository.storageProvider.getFile(gav).fold({ MirrorResolution.Resolved(it, mirror) }, { MirrorResolution.Failed(it) })
+            is MirrorResolution.Resolved -> repository.storageProvider.getFile(gav).fold(
+                { MirrorResolution.Resolved(it, mirror) },
+                { MirrorResolution.Failed(it, MirrorFailureSource.LOCAL) },
+            )
             is MirrorResolution.Failed -> this
             MirrorResolution.NotFound -> MirrorResolution.NotFound
             MirrorResolution.NoEligibleHosts -> MirrorResolution.NoEligibleHosts
@@ -145,22 +150,42 @@ internal class MirrorService(
     private fun fetchFromRemoteHosts(repository: Repository, gav: Location, accessToken: AccessTokenIdentifier?, hosts: List<MirrorHost>): MirrorResolution<InputStream> =
         searchInRemoteRepositories(repository, gav, accessToken, hosts) { (host, config, client) ->
             client
-                .get("${host.removeSuffix("/")}/$gav", config.authorization, config.connectTimeout, config.readTimeout)
-                .flatMap { data ->
-                    when {
-                        config.store -> storeFile(repository, gav, data)
-                        else -> ok(data)
-                    }
-                }
+                .get(uriFor(host, gav), config.authorization, config.connectTimeout, config.readTimeout)
                 .mapErr { error -> error.updateMessage { "$host: $it" } }
+        }.let { remote ->
+            when {
+                remote is MirrorResolution.Resolved && remote.mirror.configuration.store ->
+                    storeRemote(remote, gav) { storeFile(repository, gav, it) }
+                else -> remote
+            }
         }
 
     private fun fetchAndStoreFromRemoteHosts(repository: Repository, gav: Location, accessToken: AccessTokenIdentifier?, hosts: List<MirrorHost>): MirrorResolution<Unit> =
         searchInRemoteRepositories(repository, gav, accessToken, hosts) { (host, config, client) ->
             client
-                .get("${host.removeSuffix("/")}/$gav", config.authorization, config.connectTimeout, config.readTimeout)
-                .flatMap { data -> store(repository, gav, data) }
+                .get(uriFor(host, gav), config.authorization, config.connectTimeout, config.readTimeout)
                 .mapErr { error -> error.updateMessage { "$host: $it" } }
+        }.let { remote ->
+            when (remote) {
+                is MirrorResolution.Resolved -> storeRemote(remote, gav) { store(repository, gav, it) }
+                is MirrorResolution.Failed -> remote
+                MirrorResolution.NotFound -> MirrorResolution.NotFound
+                MirrorResolution.NoEligibleHosts -> MirrorResolution.NoEligibleHosts
+            }
+        }
+
+    private fun uriFor(host: String, gav: Location): String =
+        "${host.removeSuffix("/")}/${gav.toUrlPath()}"
+
+    private fun <T> storeRemote(remote: MirrorResolution.Resolved<InputStream>, gav: Location, store: (InputStream) -> Result<T, ErrorResponse>): MirrorResolution<T> =
+        try {
+            store(remote.value).fold(
+                { MirrorResolution.Resolved(it, remote.mirror) },
+                { MirrorResolution.Failed(it, MirrorFailureSource.LOCAL) },
+            )
+        } catch (failure: UpstreamResponseException) {
+            logger.warn("MirrorService | Cannot read response from '${remote.mirror.host}' for '$gav': ${failure.message}")
+            MirrorResolution.Failed(BAD_GATEWAY.toErrorResponse("${remote.mirror.host}: ${failure.message}"))
         }
 
     private fun storeFile(repository: Repository, gav: Location, data: InputStream): Result<InputStream, ErrorResponse> =
@@ -178,7 +203,7 @@ internal class MirrorService(
         accessToken: AccessTokenIdentifier?,
         hosts: List<MirrorHost>,
         parallel: Boolean = false,
-        fetch: (MirrorHost) -> Result<V, ErrorResponse>,
+        request: (MirrorHost) -> Result<V, ErrorResponse>,
     ): MirrorResolution<V> {
         val eligibleHosts = hosts
             .filter { !it.configuration.authenticatedFetchingOnly || accessToken != null }
@@ -195,19 +220,19 @@ internal class MirrorService(
             return MirrorResolution.NoEligibleHosts
         }
 
+        fun fetch(host: MirrorHost): Pair<MirrorHost, Result<V, ErrorResponse>> {
+            val result = try {
+                request(host)
+            } catch (exception: Exception) {
+                failureFacade.throwException("Mirror lookup ${repository.name}/${host.host}", exception)
+                error(internalServer("Mirror lookup failed"))
+            }
+            return host to result
+        }
+
         if (parallel && eligibleHosts.size > 1 && eligibleHosts.none { it.client is RepositoryLoopbackClient }) {
             val completionService = ExecutorCompletionService<Pair<MirrorHost, Result<V, ErrorResponse>>>(ioService)
-            val tasks = eligibleHosts.map { host ->
-                completionService.submit {
-                    val result = try {
-                        fetch(host)
-                    } catch (exception: Exception) {
-                        failureFacade.throwException("Mirror lookup ${repository.name}/$gav", exception)
-                        error(internalServer("Mirror lookup failed: ${exception.message}"))
-                    }
-                    host to result
-                }
-            }
+            val tasks = eligibleHosts.map { host -> completionService.submit { fetch(host) } }
             return try {
                 resolve((1..tasks.size).asSequence().map { completionService.take().get() })
             } finally {
@@ -215,7 +240,7 @@ internal class MirrorService(
             }
         }
 
-        return resolve(eligibleHosts.asSequence().map { it to fetch(it) })
+        return resolve(eligibleHosts.asSequence().map(::fetch))
     }
 
     private fun <V> resolve(results: Sequence<Pair<MirrorHost, Result<V, ErrorResponse>>>): MirrorResolution<V> {

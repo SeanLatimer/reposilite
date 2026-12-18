@@ -21,7 +21,7 @@ plugins {
 }
 
 node {
-    version.set("24.22.1")
+    version.set("26.14.0")
     download.set(true)
 }
 
@@ -43,6 +43,7 @@ val buildTask = tasks.register<NpmTask>("buildFrontend") {
 //    dependsOn(tasks.npmInstall, lintTask)
     dependsOn(tasks.npmInstall)
     inputs.dir(project.fileTree("src"))
+    inputs.dir("public")
     inputs.dir("node_modules")
     inputs.files("vite.config.js", "windi.config.js", "index.html")
     outputs.dir("${project.layout.buildDirectory.get()}/frontend")

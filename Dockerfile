@@ -2,12 +2,9 @@
 
 # Build stage
 FROM eclipse-temurin:25-jdk-noble AS build
-COPY docker/security /tmp/java-security
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends --only-upgrade zlib1g \
-    && rm -rf /var/lib/apt/lists/* \
-    && sh /tmp/java-security/patch.sh \
-    && rm -r /tmp/java-security
+RUN apt-get --error-on=any -o Acquire::Retries=0 update \
+    && apt-get -o Acquire::Retries=0 install -y --no-install-recommends libatomic1 \
+    && rm -rf /var/lib/apt/lists/*
 COPY --exclude=entrypoint.sh . /home/reposilite-build
 WORKDIR /home/reposilite-build
 
@@ -33,16 +30,15 @@ LABEL org.label-schema.build-date=$BUILD_DATE \
 
 # Run stage
 FROM eclipse-temurin:25-jre-noble AS run
-COPY docker/security /tmp/java-security
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends --only-upgrade zlib1g \
-    && rm -rf /var/lib/apt/lists/* \
-    && sh /tmp/java-security/patch.sh \
-    && rm -r /tmp/java-security
+
+# Disable download retries while updating the APT client affected by CVE-2026-109518.
+RUN apt-get --error-on=any -o Acquire::Retries=0 update \
+    && apt-get -o Acquire::Retries=0 install -y --no-install-recommends --only-upgrade apt libapt-pkg6.0t64 libpcre2-8-0 \
+    && rm -rf /var/lib/apt/lists/*
 
 # Temurin 25 images no longer ship curl, which the HEALTHCHECK below needs
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl \
+RUN apt-get --error-on=any -o Acquire::Retries=0 update \
+    && apt-get -o Acquire::Retries=0 install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*
 
 # Setup runtime environment
