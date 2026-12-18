@@ -102,7 +102,7 @@ class HttpClientTest {
             exchange.responseHeaders.set("Connection", "close")
             exchange.sendResponseHeaders(200, compressed.size + 1L)
             exchange.responseBody.write(compressed)
-            exchange.close()
+            exchange.abort()
         }
 
         // when: the client reads the whole body
@@ -124,7 +124,7 @@ class HttpClientTest {
             exchange.responseHeaders.set("Connection", "close")
             exchange.sendResponseHeaders(200, compressed.size.toLong())
             exchange.responseBody.write(compressed, 0, compressed.size - 4)
-            exchange.close()
+            exchange.abort()
         }
 
         // when: the client reads the whole body
@@ -215,6 +215,13 @@ class HttpClientTest {
 
     private fun url(path: String): String =
         "http://${server.address.hostString}:${server.address.port}$path"
+
+    // Flushes what was written, then closes the connection without completing the declared body.
+    // Closing the exchange instead fails on newer JDKs before the response headers reach the client.
+    private fun HttpExchange.abort() {
+        responseBody.flush()
+        runCatching { close() }
+    }
 
     private fun HttpExchange.respond(status: Int, content: ByteArray) {
         sendResponseHeaders(status, content.size.toLong())

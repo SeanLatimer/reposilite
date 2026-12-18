@@ -114,18 +114,26 @@ internal abstract class S3IndexMirrorIntegrationTest : ReposiliteSpecification()
     }
 
     @Test
-    fun `should fall through to upstream listing for locally missing directories`() {
+    fun `should not expose upstream listing for locally missing directories until a file is stored`() {
         // given: an upstream repository with content that the proxied repository has never stored
-        useDocument("releases", "com/example", "upstream.jar", "upstream-content", true)
+        val (_, gav, file, content) = useDocument("releases", "com/example", "upstream.jar", "upstream-content", true)
 
         // when: a locally missing directory of the proxied repository is browsed
-        val response = get("$base/api/maven/details/proxied/com/example").asString()
+        val missing = get("$base/api/maven/details/proxied/com/example").asString()
 
-        // then: the upstream listing is served (no negative caching in the index)
-        assertThat(response.isSuccess)
-            .withFailMessage("status=${response.status} body=${response.body.take(300)}")
+        // then: the upstream listing is not exposed through a local mirror
+        assertThat(missing.status).isEqualTo(404)
+        assertThat(missing.body).doesNotContain(file)
+
+        // when: the file is requested, stored by the mirror, and its directory is browsed again
+        assertThat(get("$base/proxied/$gav/$file").asString().body).isEqualTo(content)
+        val stored = get("$base/api/maven/details/proxied/com/example").asString()
+
+        // then: the miss was not cached by the index and the stored file is listed
+        assertThat(stored.isSuccess)
+            .withFailMessage("status=${stored.status} body=${stored.body.take(300)}")
             .isTrue
-        assertThat(response.body).contains("upstream.jar")
+        assertThat(stored.body).contains(file)
     }
 
 }
